@@ -1,0 +1,456 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>Rastreio de Mão</title>
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#05080a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Rastreio">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="icon" href="icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@400;500&family=Inter:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --bg:#05080a;
+    --panel:#0b1114cc;
+    --line:#1c2b2c;
+    --cyan:#4ef0c0;
+    --amber:#ffb648;
+    --text:#eef4f2;
+    --muted:#7a9089;
+  }
+  *{ box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body{
+    margin:0; padding:0; width:100%; height:100%;
+    background:var(--bg); color:var(--text);
+    font-family:'Inter',sans-serif;
+    overflow:hidden;
+    overscroll-behavior:none;
+  }
+  #stage{
+    position:fixed; inset:0;
+    display:flex; align-items:center; justify-content:center;
+  }
+  video{
+    position:absolute; inset:0;
+    width:100%; height:100%;
+    object-fit:cover;
+    transform:scaleX(-1);
+  }
+  canvas{
+    position:absolute; inset:0;
+    width:100%; height:100%;
+    transform:scaleX(-1);
+  }
+  /* --- top HUD bar --- */
+  .topbar{
+    position:fixed; top:0; left:0; right:0;
+    padding:calc(env(safe-area-inset-top,0px) + 14px) 16px 10px;
+    display:flex; align-items:center; justify-content:space-between;
+    background:linear-gradient(180deg, rgba(0,0,0,.55), transparent);
+    z-index:5;
+  }
+  .brand{
+    font-family:'Space Grotesk',sans-serif;
+    font-weight:700; font-size:15px; letter-spacing:.02em;
+  }
+  .status-pill{
+    display:flex; align-items:center; gap:7px;
+    background:var(--panel);
+    border:1px solid var(--line);
+    padding:6px 12px 6px 9px;
+    border-radius:999px;
+    font-family:'JetBrains Mono',monospace;
+    font-size:11px; letter-spacing:.03em;
+    backdrop-filter:blur(8px);
+  }
+  .dot{
+    width:7px; height:7px; border-radius:50%;
+    background:var(--muted);
+    transition:background .2s ease, box-shadow .2s ease;
+  }
+  .status-pill.tracking .dot{
+    background:var(--cyan);
+    box-shadow:0 0 8px 1px var(--cyan);
+    animation:pulse 1.4s ease-in-out infinite;
+  }
+  @keyframes pulse{
+    0%,100%{ opacity:1; }
+    50%{ opacity:.4; }
+  }
+  /* --- bottom HUD --- */
+  .bottombar{
+    position:fixed; left:0; right:0; bottom:0;
+    padding:14px 16px calc(env(safe-area-inset-bottom,0px) + 18px);
+    display:flex; align-items:center; justify-content:space-between;
+    background:linear-gradient(0deg, rgba(0,0,0,.6), transparent);
+    z-index:5;
+  }
+  .readout{
+    font-family:'JetBrains Mono',monospace;
+    font-size:10.5px; color:var(--muted);
+    line-height:1.5;
+  }
+  .readout b{ color:var(--cyan); font-weight:500; }
+  .flip-btn{
+    width:50px; height:50px; border-radius:50%;
+    background:var(--panel);
+    border:1px solid var(--line);
+    display:flex; align-items:center; justify-content:center;
+    backdrop-filter:blur(8px);
+    color:var(--text);
+  }
+  .flip-btn svg{ width:22px; height:22px; }
+  .flip-btn:active{ transform:scale(.93); }
+  /* --- loading / permission overlay --- */
+  #overlay{
+    position:fixed; inset:0; z-index:10;
+    background:var(--bg);
+    display:flex; flex-direction:column; align-items:center; justify-content:center;
+    text-align:center; padding:32px;
+    transition:opacity .35s ease;
+  }
+  #overlay h1{
+    font-family:'Space Grotesk',sans-serif;
+    font-size:19px; margin:18px 0 8px;
+  }
+  #overlay p{
+    color:var(--muted); font-size:13.5px; max-width:280px; line-height:1.5; margin:0;
+  }
+  .ring{
+    width:46px; height:46px; border-radius:50%;
+    border:2.5px solid var(--line);
+    border-top-color:var(--cyan);
+    animation:spin 1s linear infinite;
+  }
+  @keyframes spin{ to{ transform:rotate(360deg); } }
+  #overlay.hide{ opacity:0; pointer-events:none; }
+  #startBtn{
+    margin-top:20px;
+    font-family:'Space Grotesk',sans-serif;
+    font-weight:700; font-size:14px;
+    background:var(--cyan); color:#04140f;
+    border:none; border-radius:12px;
+    padding:13px 26px;
+  }
+</style>
+</head>
+<body>
+
+<div id="stage">
+  <video id="video" playsinline autoplay muted></video>
+  <canvas id="canvas"></canvas>
+</div>
+
+<div class="topbar">
+  <div class="brand">RASTREIO&nbsp;DE&nbsp;MÃO</div>
+  <div class="status-pill" id="statusPill">
+    <div class="dot"></div>
+    <span id="statusText">procurando</span>
+  </div>
+</div>
+
+<div class="bottombar">
+  <div class="readout" id="readout">pontos&nbsp;<b>0</b>/21<br>confiança&nbsp;<b>—</b></div>
+  <button class="flip-btn" id="flipBtn" aria-label="Trocar câmera">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M17 2l4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/>
+      <path d="M7 22l-4-4 4-4"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/>
+    </svg>
+  </button>
+</div>
+
+<div id="overlay">
+  <div class="ring" id="ring"></div>
+  <h1 id="ovTitle">Carregando modelo</h1>
+  <p id="ovText">Preparando o rastreamento de mão. Em seguida vamos pedir acesso à câmera.</p>
+  <button id="startBtn" style="display:none">Ativar câmera</button>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+<script>
+const video = document.getElementById('video');
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+const statusPill = document.getElementById('statusPill');
+const statusText = document.getElementById('statusText');
+const readout = document.getElementById('readout');
+const overlay = document.getElementById('overlay');
+const ovTitle = document.getElementById('ovTitle');
+const ovText = document.getElementById('ovText');
+const ring = document.getElementById('ring');
+const startBtn = document.getElementById('startBtn');
+const flipBtn = document.getElementById('flipBtn');
+
+let facingMode = 'user';
+let stream = null;
+let hands = null;
+let lastResults = null;
+let smoothedHull = null; // for jitter smoothing
+
+function resizeCanvas(){
+  canvas.width = window.innerWidth * devicePixelRatio;
+  canvas.height = window.innerHeight * devicePixelRatio;
+}
+window.addEventListener('resize', resizeCanvas);
+resizeCanvas();
+
+// ---------- convex hull (monotone chain) ----------
+function convexHull(points){
+  if(points.length < 3) return points;
+  const pts = [...points].sort((a,b)=> a.x - b.x || a.y - b.y);
+  const cross = (o,a,b)=> (a.x-o.x)*(b.y-o.y) - (a.y-o.y)*(b.x-o.x);
+  const lower = [];
+  for(const p of pts){
+    while(lower.length>=2 && cross(lower[lower.length-2], lower[lower.length-1], p) <= 0) lower.pop();
+    lower.push(p);
+  }
+  const upper = [];
+  for(let i=pts.length-1;i>=0;i--){
+    const p = pts[i];
+    while(upper.length>=2 && cross(upper[upper.length-2], upper[upper.length-1], p) <= 0) upper.pop();
+    upper.push(p);
+  }
+  upper.pop(); lower.pop();
+  return lower.concat(upper);
+}
+
+function expandHull(hull, cx, cy, amount){
+  return hull.map(p=>{
+    const dx = p.x - cx, dy = p.y - cy;
+    const len = Math.hypot(dx,dy) || 1;
+    return { x: p.x + (dx/len)*amount, y: p.y + (dy/len)*amount };
+  });
+}
+
+function smoothPoints(prev, next, factor){
+  if(!prev || prev.length !== next.length) return next;
+  return next.map((p,i)=>({
+    x: prev[i].x + (p.x - prev[i].x) * factor,
+    y: prev[i].y + (p.y - prev[i].y) * factor
+  }));
+}
+
+const FINGER_TIPS = [4,8,12,16,20];
+const CONNECTIONS = [
+  [0,1],[1,2],[2,3],[3,4],
+  [0,5],[5,6],[6,7],[7,8],
+  [5,9],[9,10],[10,11],[11,12],
+  [9,13],[13,14],[14,15],[15,16],
+  [13,17],[17,18],[18,19],[19,20],
+  [0,17]
+];
+
+let hueAnim = 0;
+
+function draw(){
+  const w = canvas.width, h = canvas.height;
+  ctx.clearRect(0,0,w,h);
+
+  if(lastResults && lastResults.multiHandLandmarks && lastResults.multiHandLandmarks.length){
+    setStatus(true);
+    hueAnim += 2;
+
+    lastResults.multiHandLandmarks.forEach((landmarks, idx)=>{
+      const pts = landmarks.map(p=>({ x: p.x*w, y: p.y*h }));
+
+      let cx=0, cy=0;
+      pts.forEach(p=>{ cx+=p.x; cy+=p.y; });
+      cx/=pts.length; cy/=pts.length;
+
+      let hull = convexHull(pts);
+      hull = expandHull(hull, cx, cy, w*0.02);
+      smoothedHull = smoothPoints(smoothedHull, hull, 0.55);
+      hull = smoothedHull;
+
+      // glow border
+      ctx.save();
+      ctx.beginPath();
+      hull.forEach((p,i)=> i===0 ? ctx.moveTo(p.x,p.y) : ctx.lineTo(p.x,p.y));
+      ctx.closePath();
+
+      ctx.lineJoin = 'round';
+      ctx.shadowColor = 'rgba(78,240,192,0.9)';
+      ctx.shadowBlur = 18;
+      ctx.strokeStyle = 'rgba(78,240,192,0.95)';
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+
+      ctx.shadowBlur = 0;
+      ctx.strokeStyle = 'rgba(180,255,235,0.5)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.restore();
+
+      // corner brackets (HUD viewfinder) around bounding box
+      const xs = pts.map(p=>p.x), ys = pts.map(p=>p.y);
+      const minX = Math.min(...xs)-w*0.03, maxX = Math.max(...xs)+w*0.03;
+      const minY = Math.min(...ys)-w*0.03, maxY = Math.max(...ys)+w*0.03;
+      drawCorners(minX,minY,maxX,maxY);
+
+      // skeleton connections (faint)
+      ctx.save();
+      ctx.strokeStyle = 'rgba(78,240,192,0.35)';
+      ctx.lineWidth = 1.4;
+      CONNECTIONS.forEach(([a,b])=>{
+        ctx.beginPath();
+        ctx.moveTo(pts[a].x, pts[a].y);
+        ctx.lineTo(pts[b].x, pts[b].y);
+        ctx.stroke();
+      });
+      ctx.restore();
+
+      // fingertip markers
+      FINGER_TIPS.forEach(i=>{
+        const p = pts[i];
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 4, 0, Math.PI*2);
+        ctx.fillStyle = '#eef4f2';
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 9, 0, Math.PI*2);
+        ctx.strokeStyle = 'rgba(255,182,72,0.8)';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      });
+
+      if(idx===0){
+        readout.innerHTML = `pontos&nbsp;<b>${pts.length}</b>/21<br>confiança&nbsp;<b>alta</b>`;
+      }
+    });
+  } else {
+    setStatus(false);
+    smoothedHull = null;
+    readout.innerHTML = `pontos&nbsp;<b>0</b>/21<br>confiança&nbsp;<b>—</b>`;
+  }
+
+  requestAnimationFrame(draw);
+}
+
+function drawCorners(x0,y0,x1,y1){
+  const len = Math.min((x1-x0), (y1-y0)) * 0.22;
+  ctx.save();
+  ctx.strokeStyle = 'rgba(255,182,72,0.85)';
+  ctx.lineWidth = 2.5;
+  ctx.lineCap = 'round';
+  const corners = [
+    [[x0,y0+len],[x0,y0],[x0+len,y0]],
+    [[x1-len,y0],[x1,y0],[x1,y0+len]],
+    [[x0,y1-len],[x0,y1],[x0+len,y1]],
+    [[x1-len,y1],[x1,y1],[x1,y1-len]],
+  ];
+  corners.forEach(seg=>{
+    ctx.beginPath();
+    ctx.moveTo(seg[0][0], seg[0][1]);
+    ctx.lineTo(seg[1][0], seg[1][1]);
+    ctx.lineTo(seg[2][0], seg[2][1]);
+    ctx.stroke();
+  });
+  ctx.restore();
+}
+
+function setStatus(tracking){
+  if(tracking){
+    statusPill.classList.add('tracking');
+    statusText.textContent = 'rastreando';
+  } else {
+    statusPill.classList.remove('tracking');
+    statusText.textContent = 'procurando';
+  }
+}
+
+// ---------- MediaPipe Hands setup ----------
+function initHands(){
+  hands = new Hands({
+    locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+  });
+  hands.setOptions({
+    maxNumHands: 2,
+    modelComplexity: 1,
+    minDetectionConfidence: 0.65,
+    minTrackingConfidence: 0.6
+  });
+  hands.onResults((results)=>{ lastResults = results; });
+}
+
+async function processLoop(){
+  if(video.readyState >= 2 && hands){
+    await hands.send({ image: video });
+  }
+  requestAnimationFrame(processLoop);
+}
+
+async function startCamera(){
+  // contexto inseguro: getUserMedia não existe fora de HTTPS/localhost
+  if(!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia){
+    ovTitle.textContent = 'Conexão não é segura';
+    ovText.innerHTML = 'Este arquivo precisa ser aberto por <b>https://</b> (ou localhost) para a câmera funcionar. Abrir o arquivo direto do celular (file://) não é suficiente, mesmo dando permissão.';
+    ring.style.display = 'none';
+    startBtn.style.display = 'inline-block';
+    startBtn.textContent = 'Tentar novamente';
+    return;
+  }
+
+  try{
+    if(stream){ stream.getTracks().forEach(t=>t.stop()); }
+    let constraints = { video: { facingMode, width:{ideal:1280}, height:{ideal:720} }, audio:false };
+    try{
+      stream = await navigator.mediaDevices.getUserMedia(constraints);
+    } catch(innerErr){
+      // se a câmera pedida (ex: traseira) não existir, tenta qualquer câmera
+      if(innerErr.name === 'OverconstrainedError' || innerErr.name === 'NotFoundError'){
+        stream = await navigator.mediaDevices.getUserMedia({ video:true, audio:false });
+      } else {
+        throw innerErr;
+      }
+    }
+    video.srcObject = stream;
+    await video.play();
+    overlay.classList.add('hide');
+    processLoop();
+    draw();
+  } catch(err){
+    ring.style.display = 'none';
+    startBtn.style.display = 'inline-block';
+    startBtn.textContent = 'Tentar novamente';
+
+    if(err.name === 'NotAllowedError'){
+      ovTitle.textContent = 'Permissão negada';
+      ovText.textContent = 'O navegador bloqueou o acesso à câmera. Vá nas configurações do site (ícone de cadeado ou "aA" na barra de endereço) e libere a câmera manualmente.';
+    } else if(err.name === 'NotFoundError'){
+      ovTitle.textContent = 'Nenhuma câmera encontrada';
+      ovText.textContent = 'Não encontrei uma câmera disponível neste dispositivo.';
+    } else if(err.name === 'NotReadableError'){
+      ovTitle.textContent = 'Câmera em uso';
+      ovText.textContent = 'A câmera parece estar sendo usada por outro aplicativo. Feche outros apps que usem a câmera e tente de novo.';
+    } else {
+      ovTitle.textContent = 'Não foi possível acessar a câmera';
+      ovText.textContent = 'Erro: ' + (err.name || 'desconhecido') + ' — ' + (err.message || '');
+    }
+  }
+}
+
+flipBtn.addEventListener('click', ()=>{
+  facingMode = facingMode === 'user' ? 'environment' : 'user';
+  video.style.transform = facingMode === 'user' ? 'scaleX(-1)' : 'scaleX(1)';
+  canvas.style.transform = facingMode === 'user' ? 'scaleX(-1)' : 'scaleX(1)';
+  startCamera();
+});
+
+startBtn.addEventListener('click', startCamera);
+
+// boot sequence
+window.addEventListener('load', ()=>{
+  initHands();
+  ovTitle.textContent = 'Pronto para começar';
+  ovText.textContent = 'Toque no botão abaixo e permita o acesso à câmera para iniciar o rastreamento.';
+  ring.style.display = 'none';
+  startBtn.style.display = 'inline-block';
+});
+</script>
+</body>
+</html>
